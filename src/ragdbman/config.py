@@ -28,8 +28,8 @@ class ServerConfig(Settings):
     mcp_allowed_collections: list[str] | None = None
     web_auth_mode: Literal["local", "password", "oauth_proxy"] = "local"
     allow_remote_bind: bool = False
-    shutdown_grace_seconds: float = Field(5, gt=0, allow_inf_nan=False)
-    shutdown_timeout_seconds: float = Field(30, gt=0, allow_inf_nan=False)
+    shutdown_grace_seconds: float = Field(5.0, gt=0, allow_inf_nan=False)
+    shutdown_timeout_seconds: float = Field(30.0, gt=0, allow_inf_nan=False)
 
 
 class StorageConfig(Settings):
@@ -137,15 +137,15 @@ class LoggingConfig(Settings):
 
 
 class GlobalConfig(Settings):
-    server: ServerConfig = Field(default_factory=ServerConfig)
-    storage: StorageConfig = Field(default_factory=StorageConfig)
-    ollama: OllamaConfig = Field(default_factory=OllamaConfig)
-    defaults: DefaultsConfig = Field(default_factory=DefaultsConfig)
-    source_code: SourceCodeConfig = Field(default_factory=SourceCodeConfig)
-    graph: GraphConfig = Field(default_factory=GraphConfig)
-    search: SearchConfig = Field(default_factory=SearchConfig)
-    media: MediaConfig = Field(default_factory=MediaConfig)
-    security: SecurityConfig = Field(default_factory=SecurityConfig)
+    server: ServerConfig = Field(default_factory=lambda: ServerConfig())
+    storage: StorageConfig = Field(default_factory=lambda: StorageConfig())
+    ollama: OllamaConfig = Field(default_factory=lambda: OllamaConfig())
+    defaults: DefaultsConfig = Field(default_factory=lambda: DefaultsConfig())
+    source_code: SourceCodeConfig = Field(default_factory=lambda: SourceCodeConfig())
+    graph: GraphConfig = Field(default_factory=lambda: GraphConfig())
+    search: SearchConfig = Field(default_factory=lambda: SearchConfig())
+    media: MediaConfig = Field(default_factory=lambda: MediaConfig())
+    security: SecurityConfig = Field(default_factory=lambda: SecurityConfig())
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 
     @model_validator(mode="after")

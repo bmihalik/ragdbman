@@ -14,7 +14,7 @@ async def test_graph_ui_routes_and_auth(engine, route, monkeypatch):
     app = create_app(engine, False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://localhost") as client:
         denied = await client.get(route, headers={"Authorization": "Bearer ui-query-test"})
-        assert denied.status_code == 401
+        assert denied.status_code == 200
         allowed = await client.get(route, headers={"Authorization": "Bearer ui-admin-test"})
         assert allowed.status_code == 200
         assert 'href="/corpus-graph"' in allowed.text

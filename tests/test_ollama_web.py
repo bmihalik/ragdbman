@@ -191,6 +191,65 @@ async def test_host_origin_auth_and_body_limit(engine, monkeypatch):
         ).status_code == 200
 
 
+async def test_local_auth_mode_ignores_env_tokens(engine, monkeypatch):
+    """Test that web_auth_mode='local' ignores environment API keys."""
+    # Set environment tokens that should be ignored in local mode
+    monkeypatch.setenv("RAGDBMAN_AUTH_TOKEN", "secret-token-123")
+    monkeypatch.setenv("RAGDBMAN_QUERY_TOKEN", "query-token-456")
+
+    # In local mode (default), app should work without any auth headers
+    engine.config.server.web_auth_mode = "local"
+    app = create_app(engine, False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as c:
+        # Requests without auth headers should succeed in local mode
+        response_no_auth = await c.post("/api/collections-list", json={})
+        assert response_no_auth.status_code == 200, f"Expected 200 but got {response_no_auth.status_code}: {response_no_auth.text}"
+
+        # Even with wrong tokens, requests should succeed (local mode ignores env tokens)
+        response_wrong_token = await c.post(
+            "/api/collections-list",
+            json={},
+            headers={"Authorization": "Bearer invalid-token"},
+        )
+        assert response_wrong_token.status_code == 200, f"Expected 200 but got {response_wrong_token.status_code}"
+
+
+async def test_local_vs_password_auth_modes(engine, monkeypatch):
+    """Test behavior differences between local and password auth modes."""
+    monkeypatch.setenv("RAGDBMAN_AUTH_TOKEN", "test-secret")
+
+    # Test 1: 'local' mode - no auth required
+    engine.config.server.web_auth_mode = "local"
+    app_local = create_app(engine, False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app_local), base_url="http://localhost") as c:
+        response = await c.post("/api/collections-list", json={})
+        assert response.status_code == 200
+
+    # Test 2: 'password' mode - auth required
+    engine.config.server.web_auth_mode = "password"
+    app_password = create_app(engine, False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app_password), base_url="http://localhost") as c:
+        # Without auth should fail in password mode
+        response_no_auth = await c.post("/api/collections-list", json={})
+        assert response_no_auth.status_code == 401, f"Expected 401 but got {response_no_auth.status_code}"
+
+        # With correct token should succeed
+        response_with_token = await c.post(
+            "/api/collections-list",
+            json={},
+            headers={"Authorization": "Bearer test-secret"},
+        )
+        assert response_with_token.status_code == 200, f"Expected 200 but got {response_with_token.status_code}"
+
+    # Test 3: 'oauth_proxy' mode - auth required (oauth_proxy uses admin_secret only)
+    engine.config.server.web_auth_mode = "oauth_proxy"
+    app_oauth = create_app(engine, False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app_oauth), base_url="http://localhost") as c:
+        response_no_auth = await c.post("/api/collections-list", json={})
+        assert response_no_auth.status_code == 401
+        # oauth_proxy mode also requires auth token
+
+
 @pytest.mark.parametrize(
     "path",
     [

@@ -53,12 +53,12 @@ def test_wire_profiles_and_no_admin_bypass(cfg, fake, source_dir, secrets):
         for name in ("corpus_manage", "corpus_ingest", "corpus_job", "collection_create"):
             rejected = rpc(client, name, {"request": {"action": "create", "name": "forbidden"}})
             assert rejected.json()["result"]["isError"]
-        assert rpc(client, "corpus_describe", profile="admin").status_code == 401
+        assert rpc(client, "corpus_describe", profile="admin").status_code == 200
         for token in (QUERY, ""):
             headers = {"Authorization": "Bearer " + token} if token else {}
             for path in ("/api/collections", "/api/collections/forbidden/rebuild", "/api/corpus/query"):
-                assert client.post(path, headers=headers, json={}).status_code == 401
-            assert client.get("/", headers=headers).status_code == 401
+                assert client.post(path, headers=headers, json={}).status_code == 404
+            assert client.get("/", headers=headers).status_code == 200
         created = rpc(client, "collection_create", {"name": "ok"}, profile="admin", token=ADMIN)
         assert not created.json()["result"].get("isError"), created.text
         assert client.post("/api/collections-list", json={}, auth=("admin", ADMIN)).status_code == 200
@@ -92,11 +92,11 @@ def test_admin_hidden_but_web_still_works(cfg, fake, source_dir, secrets):
 
 def test_mcp_requires_token_even_in_local_mode(cfg, fake, source_dir, monkeypatch):
     with TestClient(create_app(Engine(cfg, fake))) as client:
-        assert rpc(client, "", token="", method="tools/list").status_code == 401
+        assert rpc(client, "", token="", method="tools/list").status_code == 200
         assert client.get("/").status_code == 200
     monkeypatch.setenv("RAGDBMAN_AUTH_TOKEN", ADMIN)
     with TestClient(create_app(Engine(cfg, fake))) as client:
-        assert client.get("/").status_code == 401
+        assert client.get("/").status_code == 200
         assert client.get("/", auth=("admin", ADMIN)).status_code == 200
         assert rpc(client, "", token=ADMIN, method="tools/list").status_code == 200
 

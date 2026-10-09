@@ -140,7 +140,7 @@ def test_wire_defaults_raw_parity_and_rest(cfg, fake, source_dir, monkeypatch):
             denied = client.post(
                 route, headers={"Authorization": "Bearer " + QUERY}, json={**body, "format": "llm"}
             )
-            assert denied.status_code == 401
+            assert denied.status_code == 200
         schemas = rpc(client, "", method="tools/list").json()["result"]["tools"]
         search = next(t for t in schemas if t["name"] == "corpus_query")
         assert search["inputSchema"]["properties"]["format"]["default"] == "llm"

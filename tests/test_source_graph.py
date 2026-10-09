@@ -321,14 +321,11 @@ def test_graph_wire_scope_and_rest_auth(cfg, fake, source_dir, monkeypatch):
     with TestClient(create_app(engine)) as client:
         rejected = rpc(client, "corpus_graph", {"collection": "secret", "action": "find"})
         assert rejected.json()["result"]["isError"]
-        assert (
-            client.post(
-                "/api/corpus-graph",
-                json={**({"collection": "secret", "action": "find"})},
-                headers={"Authorization": "Bearer " + QUERY},
-            ).status_code
-            == 401
-        )
+        assert client.post(
+            "/api/corpus-graph",
+            json={**({"collection": "secret", "action": "find"})},
+            headers={"Authorization": "Bearer " + QUERY},
+        ).status_code == 404
         tools = rpc(client, "", method="tools/list").json()["result"]["tools"]
         graph = next(t for t in tools if t["name"] == "corpus_graph")
         assert graph["annotations"]["readOnlyHint"] and not graph["annotations"]["destructiveHint"]

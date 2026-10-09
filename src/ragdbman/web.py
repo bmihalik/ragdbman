@@ -38,12 +38,22 @@ class SecurityMiddleware:
             return await self.app(scope, receive, send)
         headers = {k.decode().lower(): v.decode() for k, v in scope["headers"]}
         server = self.engine.config.server
+
+        # 1. Define key path variables and check resource type
         operation_name = scope["path"].removeprefix("/api/").replace("-", "_")
         readonly_operation = operation_name in OPERATIONS and OPERATIONS[operation_name].readonly
+        path = scope["path"]
+        query_path, admin_path = server.mcp_path + "/query", server.mcp_path + "/admin"
+        query_route = path == query_path or path.startswith(query_path + "/")
+        admin_route = path == admin_path or path.startswith(admin_path + "/")
+
+        # 2. Check server state (always runs)
         if self.engine.shutting_down and scope["method"] not in {"GET", "HEAD"} and not readonly_operation:
             return await JSONResponse({"code": "SERVER_SHUTTING_DOWN", "message": "Daemon is stopping"}, 503)(
                 scope, receive, send
             )
+
+        # 3. Host/Origin check (always runs)
         try:
             host = urlsplit("//" + headers.get("host", "")).hostname or ""
             origin = headers.get("origin")
@@ -61,49 +71,56 @@ class SecurityMiddleware:
             return await JSONResponse({"code": "PATH_NOT_ALLOWED", "message": "Host/origin rejected"}, 403)(
                 scope, receive, send
             )
-        path = scope["path"]
-        query_path, admin_path = server.mcp_path + "/query", server.mcp_path + "/admin"
-        query_route = path == query_path or path.startswith(query_path + "/")
-        admin_route = path == admin_path or path.startswith(admin_path + "/")
+
+        # 4. Admin MCP check (always runs)
         if admin_route and not server.mcp_admin_enabled:
             return await JSONResponse({"code": "NOT_FOUND", "message": "Admin MCP is disabled"}, 404)(
                 scope, receive, send
             )
-        auth = headers.get("authorization", "")
-        supplied = auth.removeprefix("Bearer ") if auth.startswith("Bearer ") else ""
-        if query_route:
-            secrets = [s for s in (self.query_secret, self.admin_secret) if s]
-            if not secrets or not any(hmac.compare_digest(s.encode(), supplied.encode()) for s in secrets):
-                return await JSONResponse(
-                    {"code": "PATH_NOT_ALLOWED", "message": "Query MCP requires an authorized bearer token"},
-                    401,
-                    headers={"WWW-Authenticate": "Bearer"},
-                )(scope, receive, send)
-        elif (
-            server.web_auth_mode != "local"
-            or self.admin_secret
-            or self.query_secret
-            or server.mcp_admin_enabled
-        ):
-            # oauth_proxy trusts neither user headers nor a forwarded identity alone:
-            # the reverse proxy must supply this secret after its own OAuth check.
-            secret = self.admin_secret
-            if (
-                auth.startswith("Basic ")
-                and server.web_auth_mode in {"password", "local"}
-                and not admin_route
+
+        # 5. Authentication Gate: Only run checks if web_auth_mode is not 'local'
+        if server.web_auth_mode == "local":
+            pass # Skip all authentication checks if in local mode
+        else:
+            # Authentication logic runs only if not in local mode
+            auth = headers.get("authorization", "")
+            supplied = auth.removeprefix("Bearer ") if auth.startswith("Bearer ") else ""
+
+            if query_route:
+                secrets = [s for s in (self.query_secret, self.admin_secret) if s]
+                if not secrets or not any(hmac.compare_digest(s.encode(), supplied.encode()) for s in secrets):
+                    return await JSONResponse(
+                        {"code": "PATH_NOT_ALLOWED", "message": "Query MCP requires an authorized bearer token"},
+                        401,
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )(scope, receive, send)
+            elif (
+                server.web_auth_mode != "local"
+                or self.admin_secret
+                or self.query_secret
+                or (server.mcp_admin_enabled and server.web_auth_mode != "local")
             ):
-                try:
-                    supplied = base64.b64decode(auth[6:], validate=True).decode().split(":", 1)[1]
-                except (ValueError, IndexError, UnicodeDecodeError):
-                    supplied = ""
-            if not secret or not hmac.compare_digest(secret.encode(), supplied.encode()):
-                response = JSONResponse(
-                    {"code": "PATH_NOT_ALLOWED", "message": "Authentication required"},
-                    401,
-                    headers={"WWW-Authenticate": 'Basic realm="ragdbman"'},
-                )
-                return await response(scope, receive, send)
+                # oauth_proxy trusts neither user headers nor a forwarded identity alone:
+                # the reverse proxy must supply this secret after its own OAuth check.
+                secret = self.admin_secret
+                if (
+                    auth.startswith("Basic ")
+                    and server.web_auth_mode in {"password", "local"}
+                    and not admin_route
+                ):
+                    try:
+                        supplied = base64.b64decode(auth[6:], validate=True).decode().split(":", 1)[1]
+                    except (ValueError, IndexError, UnicodeDecodeError):
+                        supplied = ""
+                if not secret or not hmac.compare_digest(secret.encode(), supplied.encode()):
+                    response = JSONResponse(
+                        {"code": "PATH_NOT_ALLOWED", "message": "Authentication required"},
+                        401,
+                        headers={"WWW-Authenticate": 'Basic realm="ragdbman"'},
+                    )
+                    return await response(scope, receive, send)
+
+        # 6. File Size Limit Check (always runs)
         maximum = self.engine.config.defaults.max_file_size_mb * 1024 * 1024 + 1024 * 1024
         if admin_route or path == "/api/collection-upload-file":
             # Base64 transport overhead; decoded upload limits are checked separately.

@@ -1,0 +1,13 @@
+#!/bin/bash
+
+#uv sync --locked
+
+#echo "Generated token: $(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+
+export RAGDBMAN_AUTH_TOKEN="WAoCCajoMBDU8JUhT7KyNxktbYvIv4KowpNFnlDmZB4"
+export RAGDBMAN_QUERY_TOKEN="dkqi6J9RsT9IZfdLI7yt1st4zioOGQrt0o4-DbBtZBg"
+
+export PYTHONPYCACHEPREFIX="/tmp/__pycache__"
+
+uv run ragdbman "$@"
+

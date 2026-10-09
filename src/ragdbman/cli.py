@@ -39,9 +39,30 @@ MEDIA_HINTS = """
 
 
 class HelpFormatter(argparse.HelpFormatter):
-    """Wrap prose while preserving deliberate paragraph and example line breaks."""
+    """Custom formatter for argparse that enhances readability of help messages
+    by respecting deliberate line breaks and ensuring shell examples are kept
+    as single, copyable command blocks, even on narrow terminal widths.
+
+    Inherits from argparse.HelpFormatter and overrides core formatting methods.
+    """
 
     def _fill_text(self, text, width, indent):
+        """
+        Formats a string block of text for help message display.
+
+        This method wraps prose while being careful to maintain:
+        1. Intentional paragraph breaks (empty lines).
+        2. Code examples (lines starting with "ragdbman "), which are returned
+           unwrapped and indented to ensure they are copyable as a single command.
+
+        Args:
+            text: The raw text content to format.
+            width: The maximum width of the output field.
+            indent: The base indentation string for the output.
+
+        Returns:
+            The formatted and structured string.
+        """
         lines = []
         for line in text.splitlines():
             if not line:
