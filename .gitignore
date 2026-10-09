@@ -8,3 +8,13 @@ coverage.xml
 htmlcov/
 dist/
 *.egg-info/
+
+# Build artifacts and binaries
+ragdbman
+start.sh
+
+# IDE/editor directories
+.zed/
+
+# Python utility file (generated)
+src/ragdbman/utils.py
