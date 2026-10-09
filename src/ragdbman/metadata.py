@@ -5,6 +5,25 @@
 
 import re
 from datetime import datetime
+from typing import Optional
+
+# Utility function for robust date parsing (previously in utils.py)
+def _safe_parse_date(date_string: str) -> Optional[datetime]:
+    """Attempts to parse a date string using flexible date parsing.
+    
+    Uses dateutil.parser.parse with graceful fallback handling.
+    Returns None if the date cannot be parsed.
+    """
+    if not date_string:
+        return None
+    try:
+        # dateutil.parser.parse is highly flexible and handles most common formats.
+        import dateutil.parser
+        dt = dateutil.parser.parse(date_string)
+        return dt
+    except (ValueError, OverflowError):
+        # If parsing fails, it's not a date we can handle.
+        return None
 
 STOPWORDS = set(
     "the and for with that this from have has are was were will would could should into "
@@ -96,14 +115,16 @@ def extract_facts(text: str, locale: str = "en") -> list[dict]:
     ]
     for pattern, fmt in patterns:
         for m in re.finditer(pattern, text):
-            try:
-                date = datetime.strptime(m[0].replace(",", ""), fmt).strftime("%Y-%m-%dT00:00:00Z")
-            except ValueError:
-                continue
-            label = re.search(
-                r"\b(published|event|created|updated)\s*(?:date)?\s*[:=]?\s*$",
-                text[max(0, m.start() - 40) : m.start()],
-                re.I,
-            )
-            add(m, label[1].lower() + "_date" if label else "date", "date", date=date, confidence=1)
+            date_str = m[0].replace(",", "")
+            # Use the robust date parsing utility instead of strptime()
+            dt = _safe_parse_date(date_str)
+            if dt is not None:
+                # Search for date label keyword (published, event_date, etc.) in surrounding text
+                label = re.search(
+                    r"\b(published|event|created|updated)\s*(?:date)?\s*[:=]?\s*$",
+                    text[max(0, m.start() - 40) : m.start()],
+                    re.I,
+                )
+                field_name = label[1].lower() + "_date" if label else "date"
+                add(m, field_name, "date", date=dt.strftime("%Y-%m-%dT00:00:00Z"), confidence=1)
     return facts
