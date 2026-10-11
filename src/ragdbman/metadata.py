@@ -7,8 +7,8 @@ import re
 from datetime import datetime
 from typing import Optional
 
-# Import currency mappings from shared utility module
-from .utils import CURRENCIES
+# Import constants from shared utility module
+from .utils import CURRENCIES, STOPWORDS, SYSTEM_FIELDS
 
 # Utility function for robust date parsing (previously in utils.py)
 def _safe_parse_date(date_string: str) -> Optional[datetime]:
@@ -27,27 +27,6 @@ def _safe_parse_date(date_string: str) -> Optional[datetime]:
     except (ValueError, OverflowError):
         # If parsing fails, it's not a date we can handle.
         return None
-
-STOPWORDS = set(
-    "the and for with that this from have has are was were will would could should into "
-    "your you our their its not".split()
-)
-
-SYSTEM_FIELDS = {
-    "price": ("currency", ["cost"]),
-    "amount": ("currency", []),
-    "total": ("currency", []),
-    "discount_percent": ("percentage", ["discount"]),
-    "tax_percent": ("percentage", ["tax"]),
-    **{
-        name: ("number", [])
-        for name in ("rating", "score", "rank", "count", "quantity", "version", "weight", "length")
-    },
-    **{
-        name: ("date", [])
-        for name in ("date", "published_date", "event_date", "created_date", "updated_date")
-    },
-}
 
 
 def candidate_terms(text: str) -> list[str]:

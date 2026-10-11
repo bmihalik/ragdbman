@@ -134,3 +134,26 @@ COMMON_SYMBOLS = {
     "¥": ["JPY", "CNY", "HKD", "SGD", "KRW", "TWD"],
     r"\u20b9": ["INR"],  # Indian Rupee
 }
+
+# Common stopwords for term extraction
+STOPWORDS = set(
+    "the and for with that this from have has are was were will would could should into "
+    "your you our their its not".split()
+)
+
+# Field type mappings and alias suggestions
+SYSTEM_FIELDS = {
+    "price": ("currency", ["cost"]),
+    "amount": ("currency", []),
+    "total": ("currency", []),
+    "discount_percent": ("percentage", ["discount"]),
+    "tax_percent": ("percentage", ["tax"]),
+    **{
+        name: ("number", [])
+        for name in ("rating", "score", "rank", "count", "quantity", "version", "weight", "length")
+    },
+    **{
+        name: ("date", [])
+        for name in ("date", "published_date", "event_date", "created_date", "updated_date")
+    },
+}
