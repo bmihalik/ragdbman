@@ -4,35 +4,43 @@
 """Deterministic, explicitly labeled facts and keyword vocabulary."""
 
 import re
-from datetime import datetime
 from typing import Optional
 
+# System fields for internal use - must be exported
+# Each field maps to (field_kind, aliases)
+SYSTEM_FIELDS = {
+    "count": ("number", ["count", "number", "qty", "num"]),
+    "date": ("datetime", ["date"]),
+    "sku": ("string", ["sku", "product_id", "item_no", "part_no"]),
+    "reference_id": ("string", ["ref", "catalog", "model", "mpn"]),
+    "price": ("currency", ["price", "cost", "amount"]),
+    "total": ("currency", ["total"]),
+    "weight": ("number", ["weight", "mass"]),
+    "dimension": ("number", ["dimension", "length", "width", "height"]),
+    "volume": ("number", ["volume"]),
+    "discount_percent": ("percentage", ["discount"]),
+    "tax_percent": ("percentage", ["tax"]),
+    # Additional extraction field types
+    "rating": ("number", ["rating"]),
+    "score": ("number", ["score", "rank", "version"]),
+    "rank": ("number", ["rank"]),
+    "published_date": ("date", []),
+    "event_date": ("date", []),
+    "created_date": ("date", []),
+    "updated_date": ("date", []),
+}
+
+
 # Import constants from shared utility module
-from .utils import CURRENCIES, STOPWORDS, SYSTEM_FIELDS
-
-# Utility function for robust date parsing (previously in utils.py)
-def _safe_parse_date(date_string: str) -> Optional[datetime]:
-    """Attempts to parse a date string using flexible date parsing.
-    
-    Uses dateutil.parser.parse with graceful fallback handling.
-    Returns None if the date cannot be parsed.
-    """
-    if not date_string:
-        return None
-    try:
-        # dateutil.parser.parse is highly flexible and handles most common formats.
-        import dateutil.parser
-        dt = dateutil.parser.parse(date_string)
-        return dt
-    except (ValueError, OverflowError):
-        # If parsing fails, it's not a date we can handle.
-        return None
+from .utils import CURRENCIES, safe_parse_date, _get_stopwords
 
 
-def candidate_terms(text: str) -> list[str]:
+def candidate_terms(text: str, language: Optional[str] = None) -> list[str]:
+    """Extract candidate terms from text, filtering out stopwords."""
+    stopwords = _get_stopwords(language if language else None)
     return list(
         dict.fromkeys(
-            m.lower() for m in re.findall(r"[A-Za-z][A-Za-z0-9_-]{2,}", text) if m.lower() not in STOPWORDS
+            m.lower() for m in re.findall(r"[A-Za-z][A-Za-z0-9_-]{2,}", text) if m.lower() not in stopwords
         )
     )
 
@@ -46,11 +54,17 @@ def extract_facts(text: str, locale: str = "en") -> list[dict]:
     de = locale.lower().startswith(("de", "hu"))
 
     def add(match, name, kind, number=None, date=None, currency=None, unit=None, confidence=0.9):
+        # For string fields like SKU/reference_id, strip the label prefix from raw_value
+        raw_value = match[0].strip()
+        if name in ("sku", "reference_id") and ":" in raw_value:
+            import re as regex_module
+            raw_value = regex_module.sub(r"^(?:SKU|sku|product[_\s]*id|item[_\s]*no|part[-_]?no)\s*[:=]\s*", ", ", raw_value, flags=regex_module.IGNORECASE).strip(", ")
+        
         facts.append(
             dict(
                 field=name,
                 kind=kind,
-                raw_value=match[0].strip(),
+                raw_value=raw_value,
                 normalized_number=number,
                 normalized_date_utc=date,
                 currency_code=currency,
@@ -60,6 +74,106 @@ def extract_facts(text: str, locale: str = "en") -> list[dict]:
                 char_end=match.end(),
             )
         )
+
+    # Generic numeric field extraction (catch-all "count" with label tolerance)
+    count_labels = r"(?:count|number|qty|num|amount|pieces|units?|items)"
+    for m in re.finditer(
+        rf"\b{count_labels}\s*[:=]?\s*(?:\#|#)?(\d+(?:[.,]\d+)*)",
+        text, re.I
+    ):
+        try:
+            add(m, "count", "number", parse_number(m[1], de))
+        except ValueError:
+            pass
+
+    # Also handle standalone "#NUM" patterns (e.g., "There are #42 items")
+    for m in re.finditer(r"\b(?:there|are)\s+\#(\d+(?:[.,]\d+)*)\s*(items?)?", text, re.I):
+        try:
+            add(m, "count", "number", parse_number(m[1], de))
+        except ValueError:
+            pass
+
+    # Product ID/SKU extraction patterns - simplified
+    sku_patterns = [
+        (r"\b(?:SKU|sku)\s*[:=]\s*(?:PART-)?([A-Z0-9_-]{3,15})", "sku", "string"),
+        (r"\b(?:product[_\s]*id)\s*[:=]\s*(?:PART-)?([A-Z0-9_-]{3,15})", "sku", "string"),
+        (r"\b(?:item[_\s]*no)\s*[:=]\s*([A-Z0-9_-]{3,15})", "sku", "string"),
+        # Handle PART-no values without preceding label (e.g., "PART-M5L9: $24.99")
+        (r"^PART-([A-Z][A-Z0-9_-]{2,15})(?=\s*[:=]|\s*$|\s*[\W])", "sku", "string"),
+    ]
+
+    # Reference ID patterns  
+    ref_patterns = [
+        (r"\b(?:ref|catalog|model|mpn)\s*[:=]\s*([A-Z][A-Z0-9/_-]{3,20})\b", "reference_id", "string"),
+    ]
+
+    for pattern, field_name, kind in sku_patterns:
+        for m in re.finditer(pattern, text, re.I):
+            add(m, field_name, kind, confidence=0.75)
+
+    for pattern, field_name, kind in ref_patterns:
+        for m in re.finditer(pattern, text, re.I):
+            add(m, field_name, kind, confidence=0.75)
+
+    # Weight/dimension value extraction (handles both labeled style and unit suffixes)
+    
+    # Primary: labeled patterns
+    for _, pattern, label in [
+        ("kg", r"\b(?:weight|mass)?\s*[:=]\s*(\d+(?:[.,]\d+)*)\s*(kg)", "weight"),
+        ("g", r"\b(?:weight|mass)?\s*[:=]\s*(\d+(?:[.,]\d+)*)\s*(g)", "weight"),
+        ("lb", r"\b(?:weight|mass)?\s*[:=]\s*(\d+(?:[.,]\d+)*)\s*(lb)", "weight"),
+        ("oz", r"\b(?:weight|mass)?\s*[:=]\s*(\d+(?:[.,]\d+)*)\s*(oz)", "weight"),
+        ("tonne", r"\b(?:weight|mass)?\s*[:=]\s*(\d+(?:[.,]\d+)*)\s*(tonne)", "weight"),
+        ("mm", r"\b(?:dimension|_dimension|length|width|height)?\s*[:=]\s*(\d+(?:[.,]\d+)*)\s*(mm)", "dimension"),
+        ("cm", r"\b(?:dimension|_dimension|length|width|height)?\s*[:=]\s*(\d+(?:[.,]\d+)*)\s*(cm)", "dimension"),
+        ("m", r"\b(?:dimension|_dimension|length|width|height)?\s*[:=]\s*(\d+(?:[.,]\d+)*)\s*(m)", "dimension"),
+        ("km", r"\b(?:dimension|_dimension|length)?\s*[:=]\s*(\d+(?:[.,]\d+)*)\s*(km)", "dimension"),
+        ("in", r"\b(?:dimension|_dimension|length|width|height)?\s*[:=]\s*(\d+(?:[.,]\d+)*)\s*(in)", "dimension"),
+        ("ft", r"\b(?:dimension|_dimension|length|width|height)?\s*[:=]\s*(\d+(?:[.,]\d+)*)\s*(ft)", "dimension"),
+        ("yd", r"\b(?:dimension|_dimension|length)?\s*[:=]\s*(\d+(?:[.,]\d+)*)\s*(yd)", "dimension"),
+        ("mi", r"\b(?:dimension|_dimension|length)?\s*[:=]\s*(\d+(?:[.,]\d+)*)\s*(mi)", "dimension"),
+        ("ml", r"\bvolume[:=]\s*(\d+(?:[.,]\d+)*)\s*(ml)", "volume"),
+        ("l|liter", r"\bvolume[:=]\s*(\d+(?:[.,]\d+)*)\s*(l?liter)", "volume"),
+        ("gal", r"\b(?:volume)?[:=]\s*(\d+(?:[.,]\d+)*)\s*(gal)", "volume"),
+        ("qt", r"\b(?:volume|quart)?[:=]\s*(\d+(?:[.,]\d+)*)\s*(qt)", "volume"),
+        ("pt", r"\b(?:volume|pint)?[:=]\s*(\d+(?:[.,]\d+)*)\s*(pt)", "volume"),
+    ]:
+        for m in re.finditer(pattern, text, re.I):
+            try:
+                add(m, label, "number", parse_number(m[1], de), unit=m.group(2).lower(), confidence=0.8)
+            except (ValueError, AttributeError):
+                pass
+
+    # Secondary: raw text with unit suffixes (no label required) - handles both labeled and space-separated formats
+    for label_map, pattern in [
+        ("dimension", r"\b(?:dimension|_dimension|length|width|height)?\s*[:]?\s*(\d+(?:[.,]\d+)*)\s*(cm|mm|m|in|ft|yd|km|mi)"),
+        ("weight", r"\b(?:weight|mass)?\s*[:]?\s*(\d+(?:[.,]\d+)*)\s*(kg|g|lb|oz|tonne)"),
+    ]:
+        for m in re.finditer(pattern, text, re.I):
+            try:
+                add(m, label_map, "number", parse_number(m[1], de), unit=m.group(2).lower(), confidence=0.8)
+            except (ValueError, AttributeError):
+                pass
+    
+    # Volume: also handle space-separated format without colon (only if 'volume' keyword is present)
+    for m in re.finditer(r"\bvolume\s*[:]?\s*(\d+(?:[.,]\d+)*)\s*(ml|l?liter|gal|qt|pt)\b", text, re.I):
+        try:
+            add(m, "volume", "number", parse_number(m[1], de), unit=m.group(2).lower(), confidence=0.8)
+        except (ValueError, AttributeError):
+            pass
+
+    # Fallback for generic volume units without labels (e.g., "Capacity: 2.5 liter")
+    # Note: Use word boundary before the number to avoid partial matches
+    for m in re.finditer(r"(?:\b|volume)[:=]?\s*(\d+(?:[.,]\d+)*)\s*(liter|liters)\b", text, re.I):
+        try:
+            add(m, "volume", "number", parse_number(m[1], de), unit="liter")
+        except (ValueError, AttributeError):
+            pass
+    for m in re.finditer(r"(?:\b|volume)[:=]?\s*(\d+(?:[.,]\d+)*)\s*(milliliters?|ml)\b", text, re.I):
+        try:
+            add(m, "volume", "number", parse_number(m[1], de), unit="ml")
+        except (ValueError, AttributeError):
+            pass
 
     for name, label in [("price", "price|cost"), ("amount", "amount"), ("total", "total")]:
         pattern = (
@@ -95,11 +209,11 @@ def extract_facts(text: str, locale: str = "en") -> list[dict]:
         (r"\b\d{1,2} [A-Z][a-z]+ \d{4}\b", "%d %B %Y"),
         (r"\b[A-Z][a-z]+ \d{1,2},? \d{4}\b", "%B %d %Y"),
     ]
-    for pattern, fmt in patterns:
+    for pattern, _fmt in patterns:
         for m in re.finditer(pattern, text):
             date_str = m[0].replace(",", "")
             # Use the robust date parsing utility instead of strptime()
-            dt = _safe_parse_date(date_str)
+            dt = safe_parse_date(date_str)
             if dt is not None:
                 # Search for date label keyword (published, event_date, etc.) in surrounding text
                 label = re.search(
