@@ -153,3 +153,9 @@ Don't dump your files into a black box and hope. Convert them, inspect them,
 chunk them with structure, curate what matters, index with the right engine for
 the job, and keep the whole thing in a database you can open and read. That is
 document intelligence.
+
+## Target language list
+
+Embedding depends on user setup, but some method method implemented in code is language depentand. In such case ~30 selected languages are kept is focus:
+
+English, German, French, Italian, Portuguese, Hindi, Spanish, Thai, Dutch, Russian, Chinese, Japanese, Korean, Arabic, Vietnamese, Turkish, Polish, Ukrainian, Romanian, Czech, Greek, Hungarian, Danish, Finnish, Norwegian, Swedish, Indonesian, Malay, Tagalog, Hebrew

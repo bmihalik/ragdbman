@@ -6,6 +6,10 @@
 import re
 from typing import Optional
 
+# Import constants from shared utility module
+from .utils import (CURRENCIES, safe_parse_date, _get_stopwords,
+                   validate_date_format, extract_standalone_dates, identify_brand, identify_material)
+
 # System fields for internal use - must be exported
 # Each field maps to (field_kind, aliases)
 SYSTEM_FIELDS = {
@@ -31,10 +35,6 @@ SYSTEM_FIELDS = {
 }
 
 
-# Import constants from shared utility module
-from .utils import CURRENCIES, safe_parse_date, _get_stopwords
-
-
 def candidate_terms(text: str, language: Optional[str] = None) -> list[str]:
     """Extract candidate terms from text, filtering out stopwords."""
     stopwords = _get_stopwords(language if language else None)
@@ -54,12 +54,26 @@ def extract_facts(text: str, locale: str = "en") -> list[dict]:
     de = locale.lower().startswith(("de", "hu"))
 
     def add(match, name, kind, number=None, date=None, currency=None, unit=None, confidence=0.9):
-        # For string fields like SKU/reference_id, strip the label prefix from raw_value
-        raw_value = match[0].strip()
+        # match can be a regex Match object OR a string value (from extracted info dict)
+        if isinstance(match, dict):
+            raw_value = match.get("raw", "")
+            char_start = match.get("matched_at", 0)
+            char_end = match.get("matched_to", len(match.get("raw", ""))) + 1
+        elif hasattr(match, "start"):
+            # It's a Match object
+            raw_value = match[0].strip()
+            char_start = match.start()
+            char_end = match.end()
+        else:
+            # It's already a string value
+            raw_value = str(match).strip()
+            char_start = 0
+            char_end = len(raw_value) + 1
+    
         if name in ("sku", "reference_id") and ":" in raw_value:
             import re as regex_module
             raw_value = regex_module.sub(r"^(?:SKU|sku|product[_\s]*id|item[_\s]*no|part[-_]?no)\s*[:=]\s*", ", ", raw_value, flags=regex_module.IGNORECASE).strip(", ")
-        
+    
         facts.append(
             dict(
                 field=name,
@@ -70,10 +84,53 @@ def extract_facts(text: str, locale: str = "en") -> list[dict]:
                 currency_code=currency,
                 unit=unit,
                 confidence=confidence,
-                char_start=match.start(),
-                char_end=match.end(),
+                char_start=char_start,
+                char_end=char_end,
             )
         )
+
+    # --- Check for date label keywords BEFORE extracting standalone dates ---
+    # This allows us to use specific field names like "published_date" instead of generic "date"
+    date_label_keywords = ["published", "event", "created", "updated"]
+    
+    # Standalone date extraction with format validation (from utils)
+    standalone_dates = extract_standalone_dates(text)
+    for date_info in standalone_dates:
+        if date_info is not None and "matched_at" in date_info:
+            raw_value = date_info.get("raw", "")
+            validated_date = date_info.get("normalized")
+            
+            # Check for label keywords before the date to use specific field names
+            if validated_date:
+                # Look for label keyword anywhere before the date value (case-insensitive)
+                matched_at = int(date_info.get("matched_at", 0))
+                search_before = max(0, matched_at - 50)  # Search up to 50 chars before
+                window_text = text[search_before:matched_at]
+                
+                # Check if any label keyword is present in the window before the date
+                field_name = "date"  # default
+                for keyword in date_label_keywords:
+                    # Allow for flexible matching like "Published", "Event date", etc.
+                    pattern = rf"\b{keyword}(?:\\s+.*(?:=|:|$))?"
+                    if re.search(pattern, window_text, re.I):
+                        field_name = keyword + "_date"
+                        break
+                
+                add(raw_value, field_name, "datetime", date=validated_date, confidence=date_info.get("confidence", 0.8))
+
+    # --- NEW: Brand name recognition using stopwords infrastructure (from utils) ---
+    brands_found = identify_brand(text, locale if locale else None)
+    for brand_info in brands_found:
+        if brand_info is not None and "matched_at" in brand_info:
+            raw_val = text[max(0, brand_info.get("matched_at", 0)) : min(len(text), brand_info.get("matched_at", 0) + 30)].strip()
+            add(raw_val, "brand", "string", confidence=brand_info.get("confidence", 0.75))
+
+    # --- NEW: Material/composition field patterns (from utils) ---
+    materials_found = identify_material(text)
+    for mat_info in materials_found:
+        if mat_info is not None and "matched_at" in mat_info:
+            raw_val = text[max(0, mat_info.get("matched_at", 0)) - 20 : min(len(text), mat_info.get("matched_at", 0) + 50)]
+            add(raw_val, "material", "text", confidence=mat_info.get("confidence", 0.70))
 
     # Generic numeric field extraction (catch-all "count" with label tolerance)
     count_labels = r"(?:count|number|qty|num|amount|pieces|units?|items)"
@@ -209,18 +266,19 @@ def extract_facts(text: str, locale: str = "en") -> list[dict]:
         (r"\b\d{1,2} [A-Z][a-z]+ \d{4}\b", "%d %B %Y"),
         (r"\b[A-Z][a-z]+ \d{1,2},? \d{4}\b", "%B %d %Y"),
     ]
+    # Enhanced: Use format-validated standalone date extraction to reduce hallucination
     for pattern, _fmt in patterns:
         for m in re.finditer(pattern, text):
             date_str = m[0].replace(",", "")
-            # Use the robust date parsing utility instead of strptime()
-            dt = safe_parse_date(date_str)
-            if dt is not None:
-                # Search for date label keyword (published, event_date, etc.) in surrounding text
-                label = re.search(
-                    r"\b(published|event|created|updated)\s*(?:date)?\s*[:=]?\s*$",
-                    text[max(0, m.start() - 40) : m.start()],
-                    re.I,
-                )
-                field_name = label[1].lower() + "_date" if label else "date"
-                add(m, field_name, "date", date=dt.strftime("%Y-%m-%dT00:00:00Z"), confidence=1)
+            # Validate against known formats using the utility function
+            validated_date = validate_date_format(date_str)
+            if validated_date:
+                    # Search for date label keyword (published, event_date, etc.) in surrounding text
+                    label = re.search(
+                        r"\b(published|event|created|updated)\s*(?:date)?\s*[:=]?\s*$",
+                        text[max(0, m.start() - 40) : m.start()],
+                        re.I,
+                    )
+                    field_name = label[1].lower() + "_date" if label else "date"
+                    add(m, field_name, "date", date=validated_date, confidence=1)
     return facts
