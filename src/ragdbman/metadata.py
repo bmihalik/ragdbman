@@ -10,8 +10,6 @@ from typing import Optional
 from .utils import (CURRENCIES, _get_stopwords,
                    validate_date_format, extract_standalone_dates, identify_brand, identify_material)
 from .utils_temporal_compliance import (
-    extract_installation_date,
-    extract_warranty_info,
     extract_compliance_marks,
 )
 
