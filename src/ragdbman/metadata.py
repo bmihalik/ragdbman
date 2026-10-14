@@ -7,8 +7,13 @@ import re
 from typing import Optional
 
 # Import constants from shared utility module
-from .utils import (CURRENCIES, safe_parse_date, _get_stopwords,
+from .utils import (CURRENCIES, _get_stopwords,
                    validate_date_format, extract_standalone_dates, identify_brand, identify_material)
+from .utils_temporal_compliance import (
+    extract_installation_date,
+    extract_warranty_info,
+    extract_compliance_marks,
+)
 
 # System fields for internal use - must be exported
 # Each field maps to (field_kind, aliases)
@@ -32,6 +37,12 @@ SYSTEM_FIELDS = {
     "event_date": ("date", []),
     "created_date": ("date", []),
     "updated_date": ("date", []),
+    # Temporal fields (NEW)
+    "installation_date": ("datetime", ["installation", "install_date", "commissioned_date"]),
+    "warranty_expiry": ("datetime", ["warranty_expiry", "warranty_end", "expires"]),
+    "warranty_period_months": ("number", ["warranty_period", "warranty_duration"]),
+    # Compliance marks (NEW)
+    "compliance_mark": ("string", ["compliance_marks", "certifications"]),  # Complex field for certification marks
 }
 
 
@@ -111,7 +122,7 @@ def extract_facts(text: str, locale: str = "en") -> list[dict]:
                 field_name = "date"  # default
                 for keyword in date_label_keywords:
                     # Allow for flexible matching like "Published", "Event date", etc.
-                    pattern = rf"\b{keyword}(?:\\s+.*(?:=|:|$))?"
+                    pattern = rf"\b{keyword}(?:\s+.*)?"
                     if re.search(pattern, window_text, re.I):
                         field_name = keyword + "_date"
                         break
@@ -232,6 +243,28 @@ def extract_facts(text: str, locale: str = "en") -> list[dict]:
         except (ValueError, AttributeError):
             pass
 
+    # --- NEW: Temporal Fields Extraction (Installation Dates and Warranty Info) ---
+    # Extract installation/commissioning date
+    installation_date = extract_installation_date(text)
+    if installation_date:
+        add(installation_date, "installation_date", "datetime", confidence=installation_date.get("confidence", 0.85))
+        # If we have installation date, also try to compute expiry from warranty period
+        if installation_date.get("normalized"):
+            expiry_result = extract_warranty_info(text, installation_date.get("normalized"))
+            if expiry_result["expiry_date"]:
+                add(expiry_result, "warranty_expiry", "datetime", confidence=expiry_result.get("confidence", 0.80))
+            if expiry_result["period_months"]:
+                add(expiry_result, "warranty_period_months", "number", number=expiry_result["period_months"], 
+                     confidence=expiry_result.get("confidence", 0.85))
+
+    # --- NEW: Compliance Marks Extraction ---
+    compliance_marks = extract_compliance_marks(text)
+    for mark in compliance_marks:
+        add(mark.get("matched_text", ""), "compliance_mark", "string", 
+             confidence=mark.get("confidence", 0.80))
+
+    # --- Currency and Price extraction patterns ---
+    # Handles Euro, Dollar, Pound, Yen symbols with various text formats
     for name, label in [("price", "price|cost"), ("amount", "amount"), ("total", "total")]:
         pattern = (
             rf"\b(?:{label})\s*[:=]?\s*([€$£¥])?\s*([0-9][0-9.,]*[0-9]|[0-9])\s*(EUR|USD|GBP|JPY|€|\$|£|¥)?"
@@ -242,10 +275,14 @@ def extract_facts(text: str, locale: str = "en") -> list[dict]:
                 add(m, name, "currency", parse_number(m[2], de), currency=code)
             except ValueError:
                 pass
+
+    # Discount and tax percentage extraction
     for label in ["discount", "tax"]:
         for m in re.finditer(rf"\b{label}\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*%", text, re.I):
             value = parse_number(m[1], de)
             add(m, label + "_percent", "percentage", value, unit=str(value / 100))
+
+    # Rating, score, rank, version extraction patterns
     for label in ["rating", "score", "rank", "count", "quantity", "version", "weight", "length"]:
         units = (
             r"(kg|g|lb|oz)\b"
@@ -260,25 +297,26 @@ def extract_facts(text: str, locale: str = "en") -> list[dict]:
                 add(m, label, "number", parse_number(m[1], de), unit=unit, confidence=0.85)
             except ValueError:
                 continue  # Multi-component versions are not scalar numbers.
-    patterns = [
+
+    # Date patterns - use standalone date extraction instead of raw regex to reduce hallucinations
+    for pattern, _fmt in [
         (r"\b\d{4}-\d{2}-\d{2}\b", "%Y-%m-%d"),
         (r"\b\d{4}/\d{2}/\d{2}\b", "%Y/%m/%d"),
         (r"\b\d{1,2} [A-Z][a-z]+ \d{4}\b", "%d %B %Y"),
         (r"\b[A-Z][a-z]+ \d{1,2},? \d{4}\b", "%B %d %Y"),
-    ]
-    # Enhanced: Use format-validated standalone date extraction to reduce hallucination
-    for pattern, _fmt in patterns:
+    ]:
         for m in re.finditer(pattern, text):
             date_str = m[0].replace(",", "")
             # Validate against known formats using the utility function
             validated_date = validate_date_format(date_str)
             if validated_date:
-                    # Search for date label keyword (published, event_date, etc.) in surrounding text
-                    label = re.search(
-                        r"\b(published|event|created|updated)\s*(?:date)?\s*[:=]?\s*$",
-                        text[max(0, m.start() - 40) : m.start()],
-                        re.I,
-                    )
-                    field_name = label[1].lower() + "_date" if label else "date"
-                    add(m, field_name, "date", date=validated_date, confidence=1)
+                # Search for date label keyword (published, event_date, etc.) in surrounding text
+                label_match = re.search(
+                    r"\b(published|event|created|updated)\s*(?:date)?\s*[:=]?",
+                    text[max(0, m.start() - 40):m.start()],
+                    re.I,
+                )
+                field_name = label_match[1].lower() + "_date" if label_match else "date"
+                add(m, field_name, "datetime", date=validated_date, confidence=1)
+
     return facts

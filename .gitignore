@@ -11,10 +11,12 @@ dist/
 
 # Build artifacts and binaries
 ragdbman
-start.sh
 
 # IDE/editor directories
 .zed/
 
 # Python utility file (generated)
 src/ragdbman/utils.py
+
+# Allow metadata.py to be committed
+!src/ragdbman/metadata.py
