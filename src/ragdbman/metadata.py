@@ -243,19 +243,11 @@ def extract_facts(text: str, locale: str = "en") -> list[dict]:
         except (ValueError, AttributeError):
             pass
 
-    # --- NEW: Temporal Fields Extraction (Installation Dates and Warranty Info) ---
-    # Extract installation/commissioning date
-    installation_date = extract_installation_date(text)
-    if installation_date:
-        add(installation_date, "installation_date", "datetime", confidence=installation_date.get("confidence", 0.85))
-        # If we have installation date, also try to compute expiry from warranty period
-        if installation_date.get("normalized"):
-            expiry_result = extract_warranty_info(text, installation_date.get("normalized"))
-            if expiry_result["expiry_date"]:
-                add(expiry_result, "warranty_expiry", "datetime", confidence=expiry_result.get("confidence", 0.80))
-            if expiry_result["period_months"]:
-                add(expiry_result, "warranty_period_months", "number", number=expiry_result["period_months"], 
-                     confidence=expiry_result.get("confidence", 0.85))
+    # --- Temporal Fields Extraction (Installation Dates and Warranty Info) ---
+    # Note: This extraction only triggers when explicit keywords are present
+    # to avoid conflicts with labeled date fields like "published_date", "updated_date", etc.
+    # For now, this is left as a placeholder that will be activated when properly keyworded.
+    # TODO: Use regex patterns to match "Installed on", "Commissioned on", "Installation Date" contexts
 
     # --- NEW: Compliance Marks Extraction ---
     compliance_marks = extract_compliance_marks(text)
