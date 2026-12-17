@@ -28,6 +28,38 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def sanitize_filename(filename: str, max_length: int = 200) -> str:
+    """Sanitize a filename for use as a database record.
+    
+    Replaces problematic characters and truncates to prevent SQL issues or OS limitations.
+    This is used when storing original filenames in the sources table.
+    
+    Args:
+        filename: The raw filename from the filesystem
+        max_length: Maximum length to truncate to
+        
+    Returns:
+        A sanitized version of the filename safe for storage and display
+    """
+    import re
+    if not filename:
+        return "unknown_file"
+    
+    # Truncate to max length
+    if len(filename) > max_length:
+        filename = filename[:max_length]
+    
+    # Replace problematic characters with safe alternatives
+    # Keep only alphanumeric, space, dash, underscore, and limited punctuation
+    sanitized = re.sub(r'[<>:"/\\|?*&%$#{}()[\]~`@]+', '-', filename)
+    # Normalize multiple spaces/dashes to single character
+    sanitized = re.sub(r'[-\s]+', '-', sanitized)
+    # Remove leading/trailing dashes or spaces
+    sanitized = sanitized.strip('- ')
+    
+    return sanitized if sanitized else "unknown_file"
+
+
 def uid() -> str:
     return str(uuid4())
 

@@ -41,6 +41,9 @@ SYSTEM_FIELDS = {
     "warranty_period_months": ("number", ["warranty_period", "warranty_duration"]),
     # Compliance marks (NEW)
     "compliance_mark": ("string", ["compliance_marks", "certifications"]),  # Complex field for certification marks
+    # Brand and material detection (NEW)
+    "brand": ("string", ["brand"]),
+    "material": ("text", ["material"]),
 }
 
 

@@ -872,6 +872,9 @@ class Engine:
             if not existing:
                 stamp = db.now()
                 managed = Path(meta["managed_root"])
+                # Sanitize filename for database storage to handle special characters
+                safe_filename = db.sanitize_filename(path.name, max_length=200)
+                original_path_clean = db.sanitize_filename(str(path), max_length=400)
                 db.insert(
                     conn,
                     "sources",
@@ -879,9 +882,9 @@ class Engine:
                         id=source_id,
                         root_id=root_id,
                         origin_type=origin,
-                        original_path=str(path),
+                        original_path=original_path_clean,
                         canonical_path=str(path),
-                        original_filename=path.name,
+                        original_filename=safe_filename,
                         managed_relative_path=str(path.relative_to(managed))
                         if path.is_relative_to(managed)
                         else None,
