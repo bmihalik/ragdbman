@@ -1,3 +1,3 @@
 #!/bin/bash
-./ragdbman serve
+./ragdbman-app serve
 

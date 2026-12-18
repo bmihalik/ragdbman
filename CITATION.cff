@@ -10,7 +10,7 @@ title: ragdbman
 authors:
   - family-names: MIHALIK
     given-names: Bela Istvan
-version: "0.6.0"
+version: "0.6.1"
 date-released: "2026-10-01"
 license: Apache-2.0
 abstract: >-

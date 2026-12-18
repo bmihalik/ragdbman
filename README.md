@@ -94,14 +94,14 @@ uv run ragdbman serve
 
 Use the project environment rather than mixing distribution Python packages
 with packages under `~/.local`. After `uv sync --locked`, the bundled executable
-`./ragdbman.py serve` is also supported: from system Python it selects the local
+`./ragdbman-app.py serve` is also supported: from system Python it selects the local
 `.venv` if present, and from an already active virtual environment it keeps that
 interpreter. The installed `ragdbman` command remains the recommended entry point.
 
 ### Startup troubleshooting
 
 If opening `/` reports `asyncio.run() cannot be called from a running event loop`
-and the traceback imports a top-level `ragdbman.py` during resource loading, a
+and the traceback imports a top-level `ragdbman-app.py` during resource loading, a
 same-named custom launcher is shadowing the package and executing its `main()`
 again. Replace that launcher with the bundled guarded version; resource loading
 is also anchored to the actual package, not a hard-coded import name.
