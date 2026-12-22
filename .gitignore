@@ -9,14 +9,6 @@ htmlcov/
 dist/
 *.egg-info/
 
-# Build artifacts and binaries
-ragdbman
-
 # IDE/editor directories
 .zed/
 
-# Python utility file (generated)
-src/ragdbman/utils.py
-
-# Allow metadata.py to be committed
-!src/ragdbman/metadata.py

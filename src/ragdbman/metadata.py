@@ -6,11 +6,13 @@
 import re
 from typing import Optional
 
-# Import constants from shared utility module
-from .utils import (CURRENCIES, _get_stopwords,
-                   validate_date_format, extract_standalone_dates, identify_brand, identify_material)
-from .utils_temporal_compliance import (
-    extract_compliance_marks,
+# Import constants and functions from shared utility modules
+from .utils import (
+    CURRENCIES, _get_stopwords,
+    validate_date_format, extract_standalone_dates, identify_brand, identify_material,
+    extract_installation_date, extract_warranty_info,
+    extract_warranty_end_year, extract_compliance_marks, get_compliance_categories,
+    extract_temporal_and_compliance_metadata
 )
 
 # System fields for internal use - must be exported

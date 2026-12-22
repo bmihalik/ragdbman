@@ -5,8 +5,17 @@
 
 import re
 from dateutil.parser import parse
+from dateutil.relativedelta import relativedelta
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Dict, List
+
+
+# =============================================================================
+# TEMPORAL FIELD EXTRACTION: INSTALLATION DATES AND WARRANTY PERIODS
+# =============================================================================
+# =============================================================================
+# TEMPORAL FIELD EXTRACTION: INSTALLATION DATES AND WARRANTY PERIODS
+# =============================================================================
 
 
 def safe_parse_date(date_str: str) -> Optional[datetime]:
@@ -660,3 +669,495 @@ def _get_stopwords(language: Optional[str] = None, include_universal: bool = Tru
 
 # Common English stopwords (deprecated - use _get_stopwords() instead)
 STOPWORDS = _get_stopwords()
+
+# =============================================================================
+# TEMPORAL FIELD EXTRACTION: INSTALLATION DATES AND WARRANTY PERIODS
+# =============================================================================
+INSTALLATION_KEYWORDS = [
+    "installed",
+    "install date",
+    "installation date",
+    "installed on",
+    "date installed",
+    "install_datetime",
+    "install_date",
+    "installed_at",
+    "commissioned",
+    "commissioning_date",
+    "put into service",
+    "service start",
+]
+
+# Warranty-related keywords and labels
+WARRANTY_KEYWORDS = [
+    "warranty",
+    "warranty period",
+    "warranty duration",
+    "warranty expiry",
+    "warranty expiration",
+    "warranty expires",
+    "valid until",
+    "expires",
+    "coverage ends",
+    "warranty end date",
+    "extended warranty",
+]
+
+# Common warranty duration patterns (for extracting periods when dates are missing)
+WARRANTY_DURATION_PATTERNS = {
+    "lifetime": 25.0,  # Typically ~25 years for equipment
+    "standard": 2.0,
+    "limited": 1.0,
+    "extended": 3.0,
+    "professional": 5.0,
+}
+
+
+def extract_installation_date(text: str) -> Optional[Dict]:
+    """Extract installation/commissioning date from text.
+    
+    Args:
+        text: Input text to search for installation date information.
+    
+    Returns:
+        Dictionary with extracted date info, or None if not found.
+        Contains: raw_value, normalized (ISO format), confidence, field_name
+    
+    Example:
+        >>> text = "Product installed on 2024-03-15"
+        >>> result = extract_installation_date(text)
+        >>> print(result.get('normalized'))  # '2024-03-15T00:00:00Z'
+    """
+    from .utils import validate_date_format
+    
+    results = []
+    
+    # Pattern 1: Labeled installation dates
+    labeled_patterns = [
+        (r"(?:installed|installation)?\s*(?:date)?\s*[:=]?(?P<date>\d{4}-\d{2}-\d{2})", 
+         "installation_date", "YYYY-MM-DD"),
+        (r"(?:installed|installation)?\s*(?:date)?\s*[:=](?P<date>\d{1,2}/\d{1,2}/\d{4})", 
+         "installation_date", "MM/DD/YYYY"),
+        (r"(?:installed|installation)?\s*(?:date)?\s*[:=](?P<date>\w+\s+\d{1,2},?\s+\d{4})", 
+         "installation_date", "Month DD, YYYY"),
+        (r"(?:commissioned|commissioning)?\s*(?:date)?\s*[:=]?(?P<date>\d{4}-\d{2}-\d{2})", 
+         "commissioned_date", "YYYY-MM-DD"),
+    ]
+    
+    for pattern, field_name, _date_format in labeled_patterns:
+        for m in re.finditer(pattern, text, re.I):
+            raw_date = m.group("date")
+            validated_date = validate_date_format(raw_date)
+            if validated_date:
+                results.append({
+                    "field": field_name,
+                    "raw_value": raw_date,
+                    "normalized": validated_date,
+                    "confidence": 0.92
+                })
+    
+    # Pattern 2: Look for date near installation keywords (less structured)
+    search_pattern = r"(?:|" + "|".join(INSTALLATION_KEYWORDS) + r")\s*[:=]?\s*(?P<date>\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4}|[A-Z][a-z]+\s+\d{1,2},?\s+\d{4})"
+    for m in re.finditer(search_pattern, text, re.I):
+        raw_date = m.group("date")
+        validated_date = validate_date_format(raw_date)
+        if validated_date:
+            # Calculate confidence based on keyword match quality
+            matched_text = text[max(0, m.start()-20):m.end()].lower()
+            keyword_confidence = 0.75 if any(kw.lower() in matched_text for kw in INSTALLATION_KEYWORDS) else 0.60
+            
+            results.append({
+                "field": "installation_date",
+                "raw_value": raw_date,
+                "normalized": validated_date,
+                "confidence": keyword_confidence
+            })
+    
+    # Remove duplicates (keep highest confidence)
+    if results:
+        best_result = max(results, key=lambda x: x.get("confidence", 0))
+        return {
+            "raw_value": best_result["raw_value"],
+            "normalized": best_result["normalized"],
+            "confidence": best_result["confidence"]
+        }
+    
+    return None
+
+
+def extract_warranty_info(text: str, installation_date_str: Optional[str] = None) -> Dict:
+    """Extract warranty information from text.
+    
+    Args:
+        text: Input text containing warranty information.
+        installation_date_str: Optional installation date string (YYYY-MM-DD format).
+                               If provided, warranty expiry can be calculated.
+    
+    Returns:
+        Dictionary containing warranty period or expiry date info.
+        Keys: period_months, expiry_date (ISO), raw_value, confidence
+        If neither found, returns {"period_months": None, "expiry_date": None}
+    
+    Example:
+        >>> text = "2 year warranty, expires 2027-01-15"
+        >>> result = extract_warranty_info(text)
+        >>> print(result.get('period_months'))  # 24 (2 years * 12 months)
+    """
+    from .utils import validate_date_format
+    
+    result = {
+        "period_months": None,
+        "expiry_date": None,
+        "raw_value": None,
+        "confidence": 0.0,
+        "warranty_type": None,
+    }
+    
+    if not text:
+        return result
+    
+    # Pattern 1: Explicit warranty period (e.g., "2 year warranty", "5-year coverage")
+    period_pattern = r"(?:\d+(?:,\d+)?)?\s*(?:year|years|yr|yrs)?(?:-?(?:extended)\s+)?warranty[:\s]*(.+?)(?:\.|$|\b(?:or|%))"
+    for m in re.finditer(period_pattern, text, re.I):
+        try:
+            # Parse duration
+            raw = m.group(1).strip().lower()
+            if "year" in raw or "years" in raw:
+                match_year = re.search(r"\b(\d+)(?:\s*year|years)?", raw, re.I)
+                if match_year:
+                    years = int(match_year.group(1))
+                    months = years * 12
+                    result["period_months"] = max(result["period_months"], months)
+                    result["raw_value"] = m.group(0)
+                    result["confidence"] = max(result["confidence"], 0.85)
+            
+            if "month" in raw or "months" in raw:
+                match_month = re.search(r"\b(\d+)(?:\s*month|months)?", raw, re.I)
+                if match_month:
+                    months = int(match_month.group(1))
+                    result["period_months"] = max(result["period_months"], months)
+                    result["raw_value"] = m.group(0)
+                    result["confidence"] = max(result["confidence"], 0.85)
+            
+            # Check for duration patterns (lifetime, standard, etc.)
+            if "lifetime" in raw:
+                result["period_months"] = max(result["period_months"], 300)  # ~25 years
+                result["raw_value"] = m.group(0)
+                result["confidence"] = max(result["confidence"], 0.75)
+            elif "standard" in raw:
+                result["period_months"] = max(result["period_months"], 24)  # 2 years
+                result["raw_value"] = m.group(0)
+                result["confidence"] = max(result["confidence"], 0.75)
+        except (ValueError, AttributeError):
+            continue
+    
+    # Pattern 2: Expiry date patterns
+    expiry_patterns = [
+        r"(?:warranty\s*(?:expiry|end)?|expires?|coverage\s*(?:ends)?)\s*[:=]?(?P<date>\d{4}-\d{2}-\d{2})",
+        r"(?:valid|effective|until)\s*(?:date)?\s*[:=]?(?P<date>\d{4}-\d{2}-\d{2})",
+    ]
+    
+    for pattern in expiry_patterns:
+        for m in re.finditer(pattern, text, re.I):
+            date_group = None
+            if "date" in m.groupdict():
+                date_group = m.group("date")
+            
+            raw_date = date_group or m.group(1) if m.lastindex else None
+            validated_date = validate_date_format(raw_date) if raw_date else None
+            
+            if validated_date and m.lastindex:
+                result["expiry_date"] = validated_date
+                matched_text = text[max(0, m.start()-20):m.end()].lower()
+                
+                # Check for warranty-related context
+                warranty_context = any(kw in matched_text for kw in WARRANTY_KEYWORDS)
+                if warranty_context:
+                    result["confidence"] = max(result["confidence"], 0.88)
+                else:
+                    result["confidence"] = max(result["confidence"], 0.65)
+                
+                result["raw_value"] = m.group(0)
+    
+    # Pattern 3: If installation date is known, estimate expiry from warranty period
+    if installation_date_str and result["period_months"]:
+        try:
+            install_dt = datetime.strptime(installation_date_str, "%Y-%m-%d")
+            expiry_dt = install_dt + relativedelta(months=result["period_months"])
+            result["expiry_date"] = expiry_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            # This is inferred, not explicit
+            if result["confidence"] < 0.5:
+                result["confidence"] = min(0.5 + (result["period_months"] / 60), 0.85)
+        except ValueError:
+            pass
+    
+    # Pattern 4: Look for "X year warranty" without explicit period_months capture
+    simple_period = r"(?:\d+(?:,\d+)?)\s*years?\s+warranty"
+    for m in re.finditer(simple_period, text, re.I):
+        try:
+            raw = m.group(1)
+            years = int(raw.replace(',', ''))
+            months = years * 12
+            
+            if not result["period_months"] or months > result["period_months"]:
+                result["period_months"] = months
+                result["raw_value"] = m.group(0)
+                result["confidence"] = max(result["confidence"], 0.85)
+        except (ValueError, AttributeError):
+            continue
+    
+    # Pattern 5: Lifetime warranty keyword
+    if re.search(r"lifetime\s+warranty", text, re.I):
+        if result["period_months"] is None:
+            result["period_months"] = 300
+            result["raw_value"] = "lifetime warranty"
+            result["confidence"] = max(result["confidence"], 0.75)
+    
+    # Normalize: if expiry_date found without period, set confidence lower
+    if result["expiry_date"] and not result["period_months"]:
+        result["confidence"] = min(result["confidence"], 0.82)
+    
+    return result
+
+
+def extract_warranty_end_year(text: str) -> Optional[int]:
+    """Extract warranty end year from text (for quick filtering).
+    
+    Args:
+        text: Input text.
+    
+    Returns:
+        The warranty end year as int, or None if not found.
+    """
+    # Look for expiry date or calculated expiry year
+    expiry_match = re.search(
+        r"(?:warranty\s*(?:end|expiry)?|expires?)\s*[:=]?\s*(\d{4})",
+        text, re.I
+    )
+    if expiry_match:
+        return int(expiry_match.group(1))
+    
+    # If we have warranty period info (use module-level function to access)
+    from .utils import extract_warranty_info as ewi
+    info = ewi(text)
+    
+    if info["expiry_date"]:
+        try:
+            return int(info["expiry_date"].split("-")[0])
+        except (IndexError, ValueError):
+            pass
+    
+    return None
+
+
+# =============================================================================
+# COMPLIANCE MARKS AND CERTIFICATIONS EXTRACTION
+# =============================================================================
+
+# Compliance certifications and marks database
+COMPLIANCE_CERTIFICATIONS = {
+    # Safety certifications
+    "UL": {
+        "full_name": "Underwriters Laboratories",
+        "category": "Safety",
+        "region": "North America",
+        "aliases": ["UL Listed", "UL Recognized", "UL Certified"],
+        "regex_pattern": r"\b(?:UL|UL\s+(?:Listed|Recognized|Certified))\b",
+    },
+    "CSA": {
+        "full_name": "Canadian Standards Association",
+        "category": "Safety",
+        "region": "Canada",
+        "aliases": ["CSA Certified", "CSA Listed"],
+        "regex_pattern": r"\b(?:CSA|CSA\s+(?:Group|Certified))\b",
+    },
+    "ETL": {
+        "full_name": "Intertek ETL Listing",
+        "category": "Safety",
+        "region": "North America",
+        "aliases": ["ETL Listed", "ETL Certified"],
+        "regex_pattern": r"\b(?:ETL|ETL\s+(?:Listed|Certified))\b",
+    },
+    "CE": {
+        "full_name": "Conformité Européenne (CE Marking)",
+        "category": "Safety",
+        "region": "European Union",
+        "aliases": ["CE", "CE Certified", "CE Marked", "CE Conformity"],
+        "regex_pattern": r"\b(?<![a-zA-Z])CE(?![a-zA-Z])\b",
+    },
+    # Regulatory marks
+    "FCC": {
+        "full_name": "Federal Communications Commission",
+        "category": "Regulatory",
+        "region": "USA",
+        "aliases": ["FCC Approved", "FCC Compliant"],
+        "regex_pattern": r"\b(?:FCC|FCC\s+(?:ID:\d+|Compliant))\b",
+    },
+    "IC": {
+        "full_name": "Industry Canada",
+        "category": "Regulatory",
+        "region": "Canada",
+        "aliases": ["IC Compliant", "IC Certified"],
+        "regex_pattern": r"\b(?:IC:\d+A|IC\s+(?:Compliant|Certified))\b",
+    },
+    # Quality standards
+    "ISO9001": {
+        "full_name": "ISO 9001 (Quality Management)",
+        "category": "Quality",
+        "region": "Global",
+        "aliases": ["ISO 9001", "ISO-9001"],
+        "regex_pattern": r"\b(?:ISO\s+(?:9001|9001:2015))\b",
+    },
+    "ISO14001": {
+        "full_name": "ISO 14001 (Environmental Management)",
+        "category": "Environmental",
+        "region": "Global",
+        "aliases": ["ISO 14001", "ISO-14001"],
+        "regex_pattern": r"\b(?:ISO\s+(?:14001|14001:2015))\b",
+    },
+    # Energy efficiency
+    "EnergyStar": {
+        "full_name": "ENERGY STAR Certified",
+        "category": "Energy Efficiency",
+        "region": "Global (primarily North America)",
+        "aliases": ["ENERGY STAR", "EcoCertified"],
+        "regex_pattern": r"\b(?:energy\.?star|(?<![\\w-])Eco(?![\\w-]))\b",
+    },
+    # Electronic industry standards
+    "RoHS": {
+        "full_name": "Restriction of Hazardous Substances",
+        "category": "Environmental",
+        "region": "EU/Global",
+        "aliases": ["RoHS Compliant", "RoHS Certified"],
+        "regex_pattern": r"\b(?:RoHS|RoHS\s+(?:Compliant|Certified))\b",
+    },
+    "WEEE": {
+        "full_name": "Waste Electrical & Electronic Equipment Directive",
+        "category": "Environmental",
+        "region": "EU",
+        "aliases": ["WEEE Compliant"],
+        "regex_pattern": r"\b(?:WEEE|WEEE\s+(?:Compliant))\b",
+    },
+    # Other
+    "TUV": {
+        "full_name": "TÜV Certification",
+        "category": "Safety",
+        "region": "Germany/Europe",
+        "aliases": ["TUV Certified", "TUV Rheinland", "TUV SUD"],
+        "regex_pattern": r"\b(?:TUV|TUV\s+(?:Rheinland|SUD))\b",
+    },
+    "GS": {
+        "full_name": "Geprüfte Sicherheit (German Safety Mark)",
+        "category": "Safety",
+        "region": "Germany/Europe",
+        "aliases": ["GS Mark", "GS Certified"],
+        "regex_pattern": r"\b(?:GS|Geprüfte\.?Sicherheit)\b",
+    },
+}
+
+# Compliance categories mapping
+COMPLIANCE_CATEGORIES = {
+    "Safety": ["UL", "CSA", "ETL", "CE", "TUV", "GS"],
+    "Regulatory": ["FCC", "IC"],
+    "Quality": ["ISO9001"],
+    "Environmental": ["RoHS", "WEEE", "ISO14001"],
+    "Energy Efficiency": ["EnergyStar"],
+}
+
+
+def extract_compliance_marks(text: str) -> List[Dict]:
+    """Extract compliance marks and certifications from product text.
+    
+    Args:
+        text: Input text containing compliance information.
+    
+    Returns:
+        List of dictionaries, each containing:
+        - mark_code: Short code (e.g., "UL", "CE", "FCC")
+        - full_name: Full certification name
+        - category: Category type (Safety, Regulatory, etc.)
+        - region: Geographic region
+        - confidence: Confidence score (0.0 to 1.0)
+    
+    Example:
+        >>> text = "This product is UL listed and CE marked."
+        >>> marks = extract_compliance_marks(text)
+        >>> for mark in marks:
+        ...     print(f"{mark['mark_code']}: {mark['full_name']}")
+        UL: Underwriters Laboratories
+        CE: Conformité Européenne (CE Marking)
+    """
+    results = []
+    
+    # Search for each certification pattern in text
+    for cert_code, cert_info in COMPLIANCE_CERTIFICATIONS.items():
+        try:
+            pattern = cert_info["regex_pattern"]
+            matches = re.finditer(pattern, text, re.I)
+            
+            for m in matches:
+                # Calculate confidence based on alias/variant matching
+                matched_text = text[m.start():m.end()].lower()
+                aliases = [a.lower().replace(" ", "") for a in cert_info.get("aliases", [])]
+                
+                if any(alias in matched_text for alias in aliases):
+                    confidence = min(0.95, 0.7 + (len(m.group(0)) / 100))
+                else:
+                    confidence = min(0.85, 0.6 + (len(m.group(0)) / 100))
+                
+                results.append({
+                    "mark_code": cert_code,
+                    "full_name": cert_info["full_name"],
+                    "category": cert_info.get("category", "Unknown"),
+                    "region": cert_info.get("region", "Unknown"),
+                    "confidence": confidence,
+                    "matched_text": m.group(0).strip()
+                })
+        except (AttributeError, KeyError):
+            continue
+    
+    return results
+
+
+def get_compliance_categories() -> Dict:
+    """Get compliance certification categories and their codes.
+    
+    Returns:
+        Dictionary mapping category names to lists of certification codes.
+    
+    Example:
+        >>> categories = get_compliance_categories()
+        >>> print(categories['Safety'])  # ['UL', 'CSA', 'ETL', ...]
+    """
+    return COMPLIANCE_CATEGORIES
+
+
+def extract_temporal_and_compliance_metadata(text: str) -> Dict:
+    """Extract all temporal fields and compliance marks from text in one call.
+    
+    Args:
+        text: Input text to analyze.
+    
+    Returns:
+        Dictionary containing:
+        - installation_date: Extracted installation/commissioning date info
+        - warranty_info: Warranty period and expiry information
+        - warranty_end_year: Warranty end year (int or None)
+        - compliance_marks: List of extracted compliance certifications
+    
+    Example:
+        >>> text = "Installed on 2023-05-15, 3 year warranty expires 2026-05-15, UL listed."
+        >>> metadata = extract_temporal_and_compliance_metadata(text)
+        >>> print(metadata['installation_date'])  # dict with date info
+    """
+    installation_date = extract_installation_date(text)
+    # Handle case where extraction returns None
+    normalized_date = (installation_date.get("normalized") if installation_date else None)
+    warranty_info = extract_warranty_info(text, normalized_date)
+    
+    return {
+        "installation_date": installation_date,
+        "warranty_info": warranty_info,
+        "warranty_end_year": extract_warranty_end_year(text),
+        "compliance_marks": extract_compliance_marks(text),
+    }
